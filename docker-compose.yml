@@ -1,0 +1,77 @@
+# Сроки годности и остатки гастробара: n8n + PostgreSQL + Ollama + Cloudflare Tunnel (эпизод 65, пример, не проверен на живом сервере).
+# Теги образов закрепите после первого успешного запуска и обновляйте вовремя.
+name: kitchen-fefo
+services:
+  postgres:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      POSTGRES_DB: ${POSTGRES_DB}
+      TZ: ${TZ}
+      PGTZ: ${TZ}
+    volumes:
+      - pg_data:/var/lib/postgresql/data
+      - ./init.sql:/docker-entrypoint-initdb.d/init.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER} -d ${POSTGRES_DB}"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+
+  ollama:
+    image: ollama/ollama:latest
+    restart: unless-stopped
+    volumes:
+      - ollama_data:/root/.ollama
+    # после запуска: docker compose exec ollama ollama pull qwen2.5vl:7b
+    # без GPU разбор фото идёт медленно; порт наружу не открыт
+
+  n8n:
+    image: docker.n8n.io/n8nio/n8n:latest
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+      ollama:
+        condition: service_started
+    security_opt:
+      - no-new-privileges:true
+    environment:
+      DB_TYPE: postgresdb
+      DB_POSTGRESDB_HOST: postgres
+      DB_POSTGRESDB_PORT: 5432
+      DB_POSTGRESDB_DATABASE: ${POSTGRES_DB}
+      DB_POSTGRESDB_USER: ${POSTGRES_USER}
+      DB_POSTGRESDB_PASSWORD: ${POSTGRES_PASSWORD}
+      N8N_ENCRYPTION_KEY: ${N8N_ENCRYPTION_KEY}
+      N8N_HOST: ${HOST}
+      N8N_PROTOCOL: https
+      WEBHOOK_URL: https://${HOST}/
+      N8N_BLOCK_ENV_ACCESS_IN_NODE: "false"
+      EXECUTIONS_DATA_SAVE_ON_SUCCESS: none
+      EXECUTIONS_DATA_SAVE_ON_ERROR: none
+      STAFF_CHAT_ID: ${STAFF_CHAT_ID}
+      CHEF_CHAT_ID: ${CHEF_CHAT_ID}
+      OLLAMA_MODEL: ${OLLAMA_MODEL}
+      GENERIC_TIMEZONE: ${TZ}
+      TZ: ${TZ}
+    volumes:
+      - n8n_data:/home/node/.n8n
+
+  cloudflared:
+    image: cloudflare/cloudflared:latest
+    restart: unless-stopped
+    command: tunnel --no-autoupdate run
+    environment:
+      TUNNEL_TOKEN: ${TUNNEL_TOKEN}
+    depends_on:
+      - n8n
+    # Условия бесплатного Cloudflare Tunnel проверяйте на сайте Cloudflare.
+    # Редактор n8n закройте Cloudflare Access; путь вебхука оставьте доступным.
+
+volumes:
+  pg_data:
+  n8n_data:
+  ollama_data:

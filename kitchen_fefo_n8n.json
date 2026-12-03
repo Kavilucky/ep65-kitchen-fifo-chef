@@ -1,0 +1,1529 @@
+{
+  "name": "kitchen_fefo_ep65",
+  "nodes": [
+    {
+      "id": "tg-trigger",
+      "name": "Telegram Trigger",
+      "type": "n8n-nodes-base.telegramTrigger",
+      "typeVersion": 1.1,
+      "position": [
+        0,
+        300
+      ],
+      "parameters": {
+        "updates": [
+          "message",
+          "callback_query"
+        ],
+        "additionalFields": {}
+      },
+      "credentials": {
+        "telegramApi": {
+          "id": "",
+          "name": ""
+        }
+      }
+    },
+    {
+      "id": "route",
+      "name": "Route",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        240,
+        300
+      ],
+      "parameters": {
+        "jsCode": "// Разбор входящего события и проверка прав. Те же функции, что в validate_logic.mjs.\nfunction isUser(fromId, allowedId) {\n  return Number(allowedId) !== 0 && String(fromId) === String(allowedId);\n}\n\nfunction parseZone(word) {\n  const w = String(word || '').toLowerCase();\n  if (w === 'kitchen' || w === 'кухня') return 'kitchen';\n  if (w === 'bar' || w === 'бар') return 'bar';\n  return '';\n}\n\nfunction parseDate(text) {\n  const m = /^\\s*(\\d{1,2})[.\\/-](\\d{1,2})[.\\/-](\\d{4}|\\d{2})\\s*$/.exec(String(text ?? ''));\n  if (!m) return '';\n  const d = Number(m[1]);\n  const mo = Number(m[2]);\n  const y = m[3].length === 2 ? 2000 + Number(m[3]) : Number(m[3]);\n  const x = new Date(Date.UTC(y, mo - 1, d));\n  if (y < 2020 || y > 2099 || x.getUTCMonth() !== mo - 1 || x.getUTCDate() !== d) return '';\n  return x.toISOString().slice(0, 10);\n}\n\nfunction parseCommand(text) {\n  const t = String(text || '').trim();\n  const help = { kind: 'help' };\n  if (/^\\/start\\b/.test(t)) return { kind: 'start' };\n  if (/^\\/queue$/.test(t)) return { kind: 'queue' };\n  let m = /^\\/(accept|order|use)\\s+([A-Za-z0-9-]{3,32})\\s+(\\d{1,4})\\s+(\\S+)$/.exec(t);\n  if (m) {\n    const zone = parseZone(m[4]);\n    const qty = Number(m[3]);\n    return zone && qty > 0 ? { kind: m[1], sku: m[2].toUpperCase(), qty, zone } : help;\n  }\n  m = /^\\/next\\s+([A-Za-z0-9-]{3,32})\\s+(\\S+)$/.exec(t);\n  if (m) return parseZone(m[2]) ? { kind: 'next', sku: m[1].toUpperCase(), zone: parseZone(m[2]) } : help;\n  m = /^\\/date\\s+(\\d{1,12})\\s+(\\S+)$/.exec(t);\n  if (m) return parseDate(m[2]) ? { kind: 'date', id: Number(m[1]), expires: parseDate(m[2]) } : help;\n  m = /^\\/(approve|return|move|keep|writeoff)\\s+(\\d{1,12})$/.exec(t);\n  if (m) {\n    const kind = m[1] === 'approve' || m[1] === 'return' ? 'decide' : m[1] === 'writeoff' ? 'writeoff' : 'moveDecide';\n    return { kind, action: m[1], id: Number(m[2]) };\n  }\n  return help;\n}\n\nfunction parseCaption(caption) {\n  const m = /^(date|дата)\\s+(\\d{1,12})$/.exec(String(caption || '').trim().toLowerCase());\n  return m ? { kind: 'label', id: Number(m[2]) } : null;\n}\n\nfunction parseCallback(data) {\n  const m = /^(approve|return|move|keep):(\\d{1,12})$/.exec(String(data || ''));\n  if (!m) return null;\n  return { kind: m[1] === 'approve' || m[1] === 'return' ? 'decide' : 'moveDecide', action: m[1], id: Number(m[2]) };\n}\n\nconst u = $input.first().json;\nconst staff = $env.STAFF_CHAT_ID;\nconst chef = $env.CHEF_CHAT_ID;\nconst out = (o) => [{ json: { id: 0, sku: '', qty: 0, zone: '', action: '', expires: '', fileId: '', ...o } }];\nconst help = (chatId, text) => out({ kind: 'help', chatId, text });\nconst chefOnly = ['date', 'decide', 'moveDecide', 'writeoff'];\nconst denied = 'Это решение принимает только шеф-повар.';\n\nif (u.callback_query) {\n  const cq = u.callback_query;\n  const chatId = (cq.message && cq.message.chat && cq.message.chat.id) || cq.from.id;\n  if (!isUser(cq.from.id, chef)) return help(chatId, denied);\n  const c = parseCallback(cq.data);\n  if (!c) return help(chatId, 'Кнопка не распознана.');\n  return out({ ...c, chatId, fromId: cq.from.id });\n}\nconst msg = u.message;\nif (!msg) return out({ kind: 'ignore' });\nconst chatId = msg.chat.id;\nconst fromId = msg.from.id;\nif (parseCommand(msg.text).kind === 'start') return help(chatId, 'Номер чата: ' + chatId + '. Номер пользователя: ' + fromId + '. Впишите в STAFF_CHAT_ID или CHEF_CHAT_ID.');\nconst isChef = isUser(fromId, chef);\nif (!isChef && !isUser(fromId, staff) && !isUser(chatId, staff)) return help(chatId, 'Нет доступа.');\nif (msg.photo && msg.photo.length) {\n  const p = parseCaption(msg.caption);\n  if (!p) return help(chatId, 'Подпишите фото этикетки: дата НОМЕР_ПРИЁМКИ.');\n  return out({ ...p, chatId, fromId, fileId: msg.photo[msg.photo.length - 1].file_id });\n}\nconst c = parseCommand(msg.text);\nif (chefOnly.includes(c.kind) && !isChef) return help(chatId, denied);\nif (c.kind !== 'help') return out({ ...c, chatId, fromId });\nreturn help(chatId, 'Повар: /accept АРТИКУЛ КОЛ-ВО кухня|бар, фото «дата НОМЕР», /next АРТИКУЛ зона, /use АРТИКУЛ КОЛ-ВО зона, /order АРТИКУЛ КОЛ-ВО зона, /queue. Шеф: /approve, /return, /date НОМЕР ДД.ММ.ГГГГ, /move, /keep, /writeoff.');"
+      }
+    },
+    {
+      "id": "switch",
+      "name": "Switch",
+      "type": "n8n-nodes-base.switch",
+      "typeVersion": 3.2,
+      "position": [
+        480,
+        300
+      ],
+      "parameters": {
+        "rules": {
+          "values": [
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "loose",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "id": "sw-accept",
+                    "leftValue": "={{ $json.kind }}",
+                    "rightValue": "accept",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "options": {},
+              "renameOutput": true,
+              "outputKey": "accept"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "loose",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "id": "sw-label",
+                    "leftValue": "={{ $json.kind }}",
+                    "rightValue": "label",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "options": {},
+              "renameOutput": true,
+              "outputKey": "label"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "loose",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "id": "sw-date",
+                    "leftValue": "={{ $json.kind }}",
+                    "rightValue": "date",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "options": {},
+              "renameOutput": true,
+              "outputKey": "date"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "loose",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "id": "sw-decide",
+                    "leftValue": "={{ $json.kind }}",
+                    "rightValue": "decide",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "options": {},
+              "renameOutput": true,
+              "outputKey": "decide"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "loose",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "id": "sw-next",
+                    "leftValue": "={{ $json.kind }}",
+                    "rightValue": "next",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "options": {},
+              "renameOutput": true,
+              "outputKey": "next"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "loose",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "id": "sw-use",
+                    "leftValue": "={{ $json.kind }}",
+                    "rightValue": "use",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "options": {},
+              "renameOutput": true,
+              "outputKey": "use"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "loose",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "id": "sw-writeoff",
+                    "leftValue": "={{ $json.kind }}",
+                    "rightValue": "writeoff",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "options": {},
+              "renameOutput": true,
+              "outputKey": "writeoff"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "loose",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "id": "sw-order",
+                    "leftValue": "={{ $json.kind }}",
+                    "rightValue": "order",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "options": {},
+              "renameOutput": true,
+              "outputKey": "order"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "loose",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "id": "sw-moveDecide",
+                    "leftValue": "={{ $json.kind }}",
+                    "rightValue": "moveDecide",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "options": {},
+              "renameOutput": true,
+              "outputKey": "moveDecide"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "loose",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "id": "sw-queue",
+                    "leftValue": "={{ $json.kind }}",
+                    "rightValue": "queue",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "options": {},
+              "renameOutput": true,
+              "outputKey": "queue"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "loose",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "id": "sw-help",
+                    "leftValue": "={{ $json.kind }}",
+                    "rightValue": "help",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "options": {},
+              "renameOutput": true,
+              "outputKey": "help"
+            }
+          ]
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "open",
+      "name": "Open Intake",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        760,
+        -420
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT open_intake($1, $2::int, $3, $4::bigint) AS r;",
+        "options": {
+          "queryReplacement": "={{ [ $json.sku, $json.qty, $json.zone, $json.fromId ] }}"
+        }
+      },
+      "credentials": {
+        "postgres": {
+          "id": "",
+          "name": ""
+        }
+      }
+    },
+    {
+      "id": "get-photo",
+      "name": "Get Label Photo",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [
+        760,
+        -260
+      ],
+      "parameters": {
+        "resource": "file",
+        "fileId": "={{ $json.fileId }}"
+      },
+      "credentials": {
+        "telegramApi": {
+          "id": "",
+          "name": ""
+        }
+      }
+    },
+    {
+      "id": "b64",
+      "name": "Label Base64",
+      "type": "n8n-nodes-base.extractFromFile",
+      "typeVersion": 1,
+      "position": [
+        1000,
+        -260
+      ],
+      "parameters": {
+        "operation": "binaryToPropery",
+        "destinationKey": "data",
+        "options": {}
+      }
+    },
+    {
+      "id": "ai",
+      "name": "Ollama Read Label",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1240,
+        -260
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "http://ollama:11434/api/generate",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ model: $env.OLLAMA_MODEL || 'qwen2.5vl:7b', stream: false, format: 'json', options: { temperature: 0 }, prompt: \"Read the production date and the expiry date printed on the food label in the photo. Return only JSON {\\\"made\\\": \\\"DD.MM.YYYY or empty\\\", \\\"expires\\\": \\\"DD.MM.YYYY or empty\\\", \\\"readable\\\": true or false}. Set readable to false if the expiry date is smudged, erased, covered, has no year, or you are not sure. Never guess.\", images: [$json.data] }) }}",
+        "options": {
+          "timeout": 300000
+        }
+      }
+    },
+    {
+      "id": "parse",
+      "name": "Parse Label",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1480,
+        -260
+      ],
+      "parameters": {
+        "jsCode": "// Даты, прочитанные моделью. Сомнительное превращается в «не читается».\nfunction parseDate(text) {\n  const m = /^\\s*(\\d{1,2})[.\\/-](\\d{1,2})[.\\/-](\\d{4}|\\d{2})\\s*$/.exec(String(text ?? ''));\n  if (!m) return '';\n  const d = Number(m[1]);\n  const mo = Number(m[2]);\n  const y = m[3].length === 2 ? 2000 + Number(m[3]) : Number(m[3]);\n  const x = new Date(Date.UTC(y, mo - 1, d));\n  if (y < 2020 || y > 2099 || x.getUTCMonth() !== mo - 1 || x.getUTCDate() !== d) return '';\n  return x.toISOString().slice(0, 10);\n}\n\nfunction labelFromModel(response) {\n  const none = { made: '', expires: '' };\n  let o;\n  try { o = JSON.parse(response || '{}'); } catch (e) { return none; }\n  if (o?.readable !== true) return none;\n  const expires = parseDate(o.expires);\n  return expires ? { made: parseDate(o.made), expires } : none;\n}\n\nreturn [{ json: labelFromModel($json.response) }];"
+      }
+    },
+    {
+      "id": "rec",
+      "name": "Record Label",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        1720,
+        -260
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT record_label($1::bigint, $2, $3, $4, $5::bigint) AS r;",
+        "options": {
+          "queryReplacement": "={{ [ $('Route').first().json.id, $json.made, $json.expires, $('Route').first().json.fileId, $('Route').first().json.fromId ] }}"
+        }
+      },
+      "credentials": {
+        "postgres": {
+          "id": "",
+          "name": ""
+        }
+      }
+    },
+    {
+      "id": "chef-date",
+      "name": "Chef Date",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        760,
+        -100
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT chef_date($1::bigint, $2, $3::bigint) AS r;",
+        "options": {
+          "queryReplacement": "={{ [ $json.id, $json.expires, $json.fromId ] }}"
+        }
+      },
+      "credentials": {
+        "postgres": {
+          "id": "",
+          "name": ""
+        }
+      }
+    },
+    {
+      "id": "decide",
+      "name": "Decide Intake",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        760,
+        60
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT decide_intake($1::bigint, $2, $3::bigint) AS r;",
+        "options": {
+          "queryReplacement": "={{ [ $json.id, $json.action, $json.fromId ] }}"
+        }
+      },
+      "credentials": {
+        "postgres": {
+          "id": "",
+          "name": ""
+        }
+      }
+    },
+    {
+      "id": "intake-text",
+      "name": "Intake Text",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1960,
+        -260
+      ],
+      "parameters": {
+        "jsCode": "// Ответ по приёмке; шефу уходит всё, что остановлено или отклонено.\nconst r = $json.r || {};\nconst chatId = $('Route').first().json.chatId;\nif (!r.ok) return [{ json: { chatId, alert: false, buttons: false, id: 0, text: 'Не записано: ' + (r.reason || 'нет данных') + '.' } }];\nconst head = 'Приёмка ' + r.intake_id + ': ' + r.product + ', ' + r.qty + ' шт, ' + (r.zone === 'bar' ? 'бар' : 'кухня') + '.\\n';\nconst texts = {\n  NEED_PHOTO: 'Пришлите фото этикетки с подписью: дата ' + r.intake_id,\n  ACCEPTED: 'Принято. Срок до ' + r.expires + ', осталось дней: ' + r.days_left + '.',\n  HOLD_UNREADABLE: 'СТОП ПРИЁМКА: дата не читается. Шеф смотрит этикетку и накладную: /date ' + r.intake_id + ' ДД.ММ.ГГГГ или /return ' + r.intake_id,\n  HOLD_SHORT: 'СТОП ПРИЁМКА: срок до ' + r.expires + ', осталось дней: ' + r.days_left + ' (меньше ' + r.min_days + '). Решает только шеф.',\n  REJECTED_EXPIRED: 'ОТКАЗ: срок до ' + r.expires + ' вышел. Партия не принимается никем.',\n  RETURNED: 'Партия возвращается поставщику.',\n};\nreturn [{ json: { chatId, id: r.intake_id, text: head + (texts[r.status] || r.status), alert: r.status !== 'NEED_PHOTO' && r.status !== 'ACCEPTED', buttons: r.status === 'HOLD_SHORT' } }];"
+      }
+    },
+    {
+      "id": "intake-send",
+      "name": "Reply Intake",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [
+        2200,
+        -360
+      ],
+      "parameters": {
+        "chatId": "={{ $json.chatId }}",
+        "text": "={{ $json.text }}",
+        "additionalFields": {
+          "appendAttribution": false
+        }
+      },
+      "credentials": {
+        "telegramApi": {
+          "id": "",
+          "name": ""
+        }
+      }
+    },
+    {
+      "id": "intake-alert",
+      "name": "Needs Chef",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        2200,
+        -180
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "c-intake-alert",
+              "leftValue": "={{ $json.alert }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "intake-btn",
+      "name": "Needs Buttons",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        2440,
+        -180
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "c-intake-btn",
+              "leftValue": "={{ $('Intake Text').first().json.buttons }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "ask",
+      "name": "Ask Chef",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [
+        2680,
+        -240
+      ],
+      "parameters": {
+        "chatId": "={{ $env.CHEF_CHAT_ID }}",
+        "text": "={{ $('Intake Text').first().json.text }}",
+        "replyMarkup": "inlineKeyboard",
+        "inlineKeyboard": {
+          "rows": [
+            {
+              "row": {
+                "buttons": [
+                  {
+                    "text": "Принять под мою ответственность",
+                    "additionalFields": {
+                      "callback_data": "={{ 'approve:' + $('Intake Text').first().json.id }}"
+                    }
+                  },
+                  {
+                    "text": "Вернуть поставщику",
+                    "additionalFields": {
+                      "callback_data": "={{ 'return:' + $('Intake Text').first().json.id }}"
+                    }
+                  }
+                ]
+              }
+            }
+          ]
+        },
+        "additionalFields": {
+          "appendAttribution": false
+        }
+      },
+      "credentials": {
+        "telegramApi": {
+          "id": "",
+          "name": ""
+        }
+      }
+    },
+    {
+      "id": "warn",
+      "name": "Warn Chef",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [
+        2680,
+        -80
+      ],
+      "parameters": {
+        "chatId": "={{ $env.CHEF_CHAT_ID }}",
+        "text": "={{ $('Intake Text').first().json.text }}",
+        "additionalFields": {
+          "appendAttribution": false
+        }
+      },
+      "credentials": {
+        "telegramApi": {
+          "id": "",
+          "name": ""
+        }
+      }
+    },
+    {
+      "id": "next",
+      "name": "Next Batches",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        760,
+        240
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT next_batches($1, $2) AS r;",
+        "options": {
+          "queryReplacement": "={{ [ $json.sku, $json.zone ] }}"
+        }
+      },
+      "credentials": {
+        "postgres": {
+          "id": "",
+          "name": ""
+        }
+      }
+    },
+    {
+      "id": "use",
+      "name": "Use Stock",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        760,
+        380
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT use_stock($1, $2, $3::int, $4::bigint) AS r;",
+        "options": {
+          "queryReplacement": "={{ [ $json.sku, $json.zone, $json.qty, $json.fromId ] }}"
+        }
+      },
+      "credentials": {
+        "postgres": {
+          "id": "",
+          "name": ""
+        }
+      }
+    },
+    {
+      "id": "writeoff",
+      "name": "Write Off",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        760,
+        520
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT write_off($1::bigint, $2::bigint) AS r;",
+        "options": {
+          "queryReplacement": "={{ [ $json.id, $json.fromId ] }}"
+        }
+      },
+      "credentials": {
+        "postgres": {
+          "id": "",
+          "name": ""
+        }
+      }
+    },
+    {
+      "id": "stock-text",
+      "name": "Stock Text",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1000,
+        380
+      ],
+      "parameters": {
+        "jsCode": "// Очередь, расход и списание.\nconst r = $json.r || {};\nconst chatId = $('Route').first().json.chatId;\nif (!r.ok) return [{ json: { chatId, text: 'Не выполнено: ' + (r.reason || 'нет данных') + '.' } }];\nlet text;\nif (r.queue) {\n  text = r.queue.length ? 'Берите по порядку:\\n' + r.queue.map((b, i) => (i + 1) + '. партия ' + b.batch_id + ': ' + b.qty + ' шт, до ' + b.expires + ' (дней: ' + b.days_left + ')').join('\\n') : 'Годных партий нет.';\n  if (r.expired.length) text += '\\nПРОСРОЧЕНО, не брать, шефу /writeoff: ' + r.expired.join(', ');\n} else if (r.taken) {\n  text = 'Списано в расход:\\n' + r.taken.map((b) => 'партия ' + b.batch_id + ': ' + b.qty + ' шт, до ' + b.expires).join('\\n');\n} else {\n  text = 'Партия ' + r.batch_id + ' (' + r.sku + ', ' + r.qty + ' шт) списана.';\n}\nreturn [{ json: { chatId, text } }];"
+      }
+    },
+    {
+      "id": "stock-send",
+      "name": "Reply Stock",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [
+        1240,
+        380
+      ],
+      "parameters": {
+        "chatId": "={{ $json.chatId }}",
+        "text": "={{ $json.text }}",
+        "additionalFields": {
+          "appendAttribution": false
+        }
+      },
+      "credentials": {
+        "telegramApi": {
+          "id": "",
+          "name": ""
+        }
+      }
+    },
+    {
+      "id": "order",
+      "name": "Check Order",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        760,
+        680
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT check_order($1, $2::int, $3, $4::bigint) AS r;",
+        "options": {
+          "queryReplacement": "={{ [ $json.sku, $json.qty, $json.zone, $json.fromId ] }}"
+        }
+      },
+      "credentials": {
+        "postgres": {
+          "id": "",
+          "name": ""
+        }
+      }
+    },
+    {
+      "id": "order-text",
+      "name": "Order Text",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1000,
+        680
+      ],
+      "parameters": {
+        "jsCode": "// Проверка заявки: в другой зоне есть партия с близким сроком.\nconst r = $json.r || {};\nconst chatId = $('Route').first().json.chatId;\nif (!r.ok) return [{ json: { chatId, paused: false, id: 0, text: 'Не выполнено: ' + (r.reason || 'нет данных') + '.' } }];\nconst z = (v) => (v === 'bar' ? 'бар' : 'кухня');\nconst text = r.status === 'PAUSED'\n  ? 'Заявка ' + r.check_id + ' на паузе: ' + r.product + '. В зоне «' + z(r.other_zone) + '» есть партия с близким сроком (дней: ' + r.days_left + '). Переместить в «' + z(r.zone) + '»: ' + r.move_qty + ' шт, дозаказать: ' + r.order_qty + '.'\n  : 'Заявка ' + r.check_id + ': в другой зоне партий с близким сроком нет. Можно заказывать ' + r.qty + ' шт. Бот заказ поставщику не отправляет.';\nreturn [{ json: { chatId, paused: r.status === 'PAUSED', id: r.check_id, text } }];"
+      }
+    },
+    {
+      "id": "order-send",
+      "name": "Reply Order",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [
+        1240,
+        640
+      ],
+      "parameters": {
+        "chatId": "={{ $json.chatId }}",
+        "text": "={{ $json.text }}",
+        "additionalFields": {
+          "appendAttribution": false
+        }
+      },
+      "credentials": {
+        "telegramApi": {
+          "id": "",
+          "name": ""
+        }
+      }
+    },
+    {
+      "id": "paused",
+      "name": "Order Paused",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        1240,
+        800
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "c-paused",
+              "leftValue": "={{ $json.paused }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "ask-move",
+      "name": "Ask Chef Move",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [
+        1480,
+        800
+      ],
+      "parameters": {
+        "chatId": "={{ $env.CHEF_CHAT_ID }}",
+        "text": "={{ $('Order Text').first().json.text }}",
+        "replyMarkup": "inlineKeyboard",
+        "inlineKeyboard": {
+          "rows": [
+            {
+              "row": {
+                "buttons": [
+                  {
+                    "text": "Переместить",
+                    "additionalFields": {
+                      "callback_data": "={{ 'move:' + $('Order Text').first().json.id }}"
+                    }
+                  },
+                  {
+                    "text": "Всё равно заказать",
+                    "additionalFields": {
+                      "callback_data": "={{ 'keep:' + $('Order Text').first().json.id }}"
+                    }
+                  }
+                ]
+              }
+            }
+          ]
+        },
+        "additionalFields": {
+          "appendAttribution": false
+        }
+      },
+      "credentials": {
+        "telegramApi": {
+          "id": "",
+          "name": ""
+        }
+      }
+    },
+    {
+      "id": "move",
+      "name": "Decide Order",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        760,
+        960
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT decide_order($1::bigint, $2, $3::bigint) AS r;",
+        "options": {
+          "queryReplacement": "={{ [ $json.id, $json.action, $json.fromId ] }}"
+        }
+      },
+      "credentials": {
+        "postgres": {
+          "id": "",
+          "name": ""
+        }
+      }
+    },
+    {
+      "id": "move-text",
+      "name": "Move Text",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1000,
+        960
+      ],
+      "parameters": {
+        "jsCode": "// Ответ после решения шефа по заявке.\nconst r = $json.r || {};\nconst chatId = $('Route').first().json.chatId;\nif (!r.ok) return [{ json: { chatId, text: 'Не выполнено: ' + (r.reason || 'нет данных') + '.' } }];\nconst text = r.status === 'MOVED' ? 'Перенесите ' + r.moved + ' шт. В остатках уже учтено. Дозаказать: ' + r.order_qty + '.' : 'Заявка оставлена без перемещения: ' + r.order_qty + ' шт.';\nreturn [{ json: { chatId, text } }];"
+      }
+    },
+    {
+      "id": "move-send",
+      "name": "Reply Move",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [
+        1240,
+        960
+      ],
+      "parameters": {
+        "chatId": "={{ $json.chatId }}",
+        "text": "={{ $json.text }}",
+        "additionalFields": {
+          "appendAttribution": false
+        }
+      },
+      "credentials": {
+        "telegramApi": {
+          "id": "",
+          "name": ""
+        }
+      }
+    },
+    {
+      "id": "queue",
+      "name": "Queue Now",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        760,
+        1120
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT queue_digest() AS r;",
+        "options": {}
+      },
+      "credentials": {
+        "postgres": {
+          "id": "",
+          "name": ""
+        }
+      }
+    },
+    {
+      "id": "queue-text",
+      "name": "Queue Text",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1000,
+        1120
+      ],
+      "parameters": {
+        "jsCode": "// Очередь списания: по запросу и утром шефу.\nconst rows = ($json.r && $json.r.rows) || [];\nconst line = (b) => (b.days_left <= 0 ? 'СПИСАТЬ' : 'в работу первым') + ': партия ' + b.batch_id + ', ' + b.product + ', ' + b.qty + ' шт, ' + (b.zone === 'bar' ? 'бар' : 'кухня') + ', дней: ' + b.days_left;\nconst text = rows.length ? 'Очередь на сегодня:\\n' + rows.slice(0, 40).map(line).join('\\n') : 'Партий с коротким сроком нет.';\nreturn [{ json: { text } }];"
+      }
+    },
+    {
+      "id": "queue-send",
+      "name": "Reply Queue",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [
+        1240,
+        1120
+      ],
+      "parameters": {
+        "chatId": "={{ $('Route').first().json.chatId }}",
+        "text": "={{ $json.text }}",
+        "additionalFields": {
+          "appendAttribution": false
+        }
+      },
+      "credentials": {
+        "telegramApi": {
+          "id": "",
+          "name": ""
+        }
+      }
+    },
+    {
+      "id": "help",
+      "name": "Help Reply",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [
+        760,
+        1280
+      ],
+      "parameters": {
+        "chatId": "={{ $json.chatId }}",
+        "text": "={{ $json.text }}",
+        "additionalFields": {
+          "appendAttribution": false
+        }
+      },
+      "credentials": {
+        "telegramApi": {
+          "id": "",
+          "name": ""
+        }
+      }
+    },
+    {
+      "id": "cron",
+      "name": "Every Morning",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        240,
+        1440
+      ],
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "days",
+              "daysInterval": 1,
+              "triggerAtHour": 9
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "digest",
+      "name": "Morning Queue",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        760,
+        1440
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT queue_digest() AS r;",
+        "options": {}
+      },
+      "credentials": {
+        "postgres": {
+          "id": "",
+          "name": ""
+        }
+      }
+    },
+    {
+      "id": "digest-text",
+      "name": "Digest Text",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1000,
+        1440
+      ],
+      "parameters": {
+        "jsCode": "// Очередь списания: по запросу и утром шефу.\nconst rows = ($json.r && $json.r.rows) || [];\nconst line = (b) => (b.days_left <= 0 ? 'СПИСАТЬ' : 'в работу первым') + ': партия ' + b.batch_id + ', ' + b.product + ', ' + b.qty + ' шт, ' + (b.zone === 'bar' ? 'бар' : 'кухня') + ', дней: ' + b.days_left;\nconst text = rows.length ? 'Очередь на сегодня:\\n' + rows.slice(0, 40).map(line).join('\\n') : 'Партий с коротким сроком нет.';\nreturn [{ json: { text } }];"
+      }
+    },
+    {
+      "id": "digest-send",
+      "name": "Send Digest",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [
+        1240,
+        1440
+      ],
+      "parameters": {
+        "chatId": "={{ $env.CHEF_CHAT_ID }}",
+        "text": "={{ $json.text }}",
+        "additionalFields": {
+          "appendAttribution": false
+        }
+      },
+      "credentials": {
+        "telegramApi": {
+          "id": "",
+          "name": ""
+        }
+      }
+    }
+  ],
+  "connections": {
+    "Telegram Trigger": {
+      "main": [
+        [
+          {
+            "node": "Route",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Route": {
+      "main": [
+        [
+          {
+            "node": "Switch",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Switch": {
+      "main": [
+        [
+          {
+            "node": "Open Intake",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Get Label Photo",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Chef Date",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Decide Intake",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Next Batches",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Use Stock",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Write Off",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Check Order",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Decide Order",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Queue Now",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Help Reply",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Get Label Photo": {
+      "main": [
+        [
+          {
+            "node": "Label Base64",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Label Base64": {
+      "main": [
+        [
+          {
+            "node": "Ollama Read Label",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Ollama Read Label": {
+      "main": [
+        [
+          {
+            "node": "Parse Label",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Parse Label": {
+      "main": [
+        [
+          {
+            "node": "Record Label",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Record Label": {
+      "main": [
+        [
+          {
+            "node": "Intake Text",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Open Intake": {
+      "main": [
+        [
+          {
+            "node": "Intake Text",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Chef Date": {
+      "main": [
+        [
+          {
+            "node": "Intake Text",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Decide Intake": {
+      "main": [
+        [
+          {
+            "node": "Intake Text",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Intake Text": {
+      "main": [
+        [
+          {
+            "node": "Reply Intake",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Needs Chef",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Needs Chef": {
+      "main": [
+        [
+          {
+            "node": "Needs Buttons",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Needs Buttons": {
+      "main": [
+        [
+          {
+            "node": "Ask Chef",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Warn Chef",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Next Batches": {
+      "main": [
+        [
+          {
+            "node": "Stock Text",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Use Stock": {
+      "main": [
+        [
+          {
+            "node": "Stock Text",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Write Off": {
+      "main": [
+        [
+          {
+            "node": "Stock Text",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Stock Text": {
+      "main": [
+        [
+          {
+            "node": "Reply Stock",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Check Order": {
+      "main": [
+        [
+          {
+            "node": "Order Text",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Order Text": {
+      "main": [
+        [
+          {
+            "node": "Reply Order",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Order Paused",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Order Paused": {
+      "main": [
+        [
+          {
+            "node": "Ask Chef Move",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Decide Order": {
+      "main": [
+        [
+          {
+            "node": "Move Text",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Move Text": {
+      "main": [
+        [
+          {
+            "node": "Reply Move",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Queue Now": {
+      "main": [
+        [
+          {
+            "node": "Queue Text",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Queue Text": {
+      "main": [
+        [
+          {
+            "node": "Reply Queue",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Every Morning": {
+      "main": [
+        [
+          {
+            "node": "Morning Queue",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Morning Queue": {
+      "main": [
+        [
+          {
+            "node": "Digest Text",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Digest Text": {
+      "main": [
+        [
+          {
+            "node": "Send Digest",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "tags": []
+}
